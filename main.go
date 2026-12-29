@@ -10,7 +10,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	csv := ParseRawCSV(bytes, false)
-	n := len(csv.records)
-	log.Println(csv.records[n-1])
+	csv := ParseRawCSV(bytes)
+	csvSIMD := SIMDParseRawCSV(bytes)
+	n := len(csv.Records)
+	log.Println(csv.Records[n-1])
+
+	log.Println(csvSIMD.Records[n-1])
 }

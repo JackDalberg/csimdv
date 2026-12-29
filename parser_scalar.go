@@ -7,8 +7,7 @@ import (
 )
 
 type CSV struct {
-	header  []string
-	records [][]string
+	Records [][]string
 }
 
 type TypedCSV struct{}
@@ -22,13 +21,10 @@ type parser struct {
 //	return nil
 //}
 
-func ParseRawCSV(src []byte, hasHeader bool) *CSV {
+func ParseRawCSV(src []byte) *CSV {
 	csv := &CSV{}
 	p := parser{src: src}
-	if hasHeader {
-		csv.header = p.parseHeader()
-	}
-	csv.records = p.parseRecords()
+	csv.Records = p.parseRecords()
 	// Optional ending CRLF
 	_ = p.tryParseCRLF()
 	if p.cursor < len(p.src) {

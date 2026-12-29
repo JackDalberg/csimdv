@@ -1,77 +1,171 @@
 //go:build goexperiment.simd
 
+// Inspiration from https://chunkofcoal.com/posts/simd-csv/
 package main
 
 import (
-	"simd/archsimd"
+	"math/bits"
+	"simd"
+	"strings"
 )
-
-const (
-	Other   uint8 = iota
-	Comma         // 0x2C
-	DQuote        // 0x22
-	NewLine       // 0x0A | 0x0D
-)
-
-var (
-	LoLookup [16]uint8
-	HiLookup [16]uint8
-)
-
-func init() {
-	LoLookup[0x2] = DQuote
-	LoLookup[0xA] = NewLine
-	LoLookup[0xC] = Comma
-	LoLookup[0xD] = NewLine
-
-	HiLookup[0x0] = NewLine
-	HiLookup[0x2] = Comma | DQuote
-}
 
 type simdParser struct {
-	src []byte
+	src         []byte
+	originalLen int
 }
 
-func SIMDParseRawCSV(src []byte, hasHeader bool) *CSV {
+func SIMDParseRawCSV(src []byte) *CSV {
 	csv := &CSV{}
-	p := simdParser{src: src}
-	allRecords := p.parseAllRecords()
-	if hasHeader {
-		csv.header = allRecords[0]
-		allRecords = allRecords[1:]
+	// Pad to multiple of 64.
+	originalLen := len(src)
+	if rem := len(src) % 64; rem > 0 {
+		src = append(src, make([]byte, 64-rem)...)
 	}
-	csv.records = allRecords
+	p := simdParser{
+		src:         src,
+		originalLen: originalLen,
+	}
+	allRecords := p.parseAllRecords()
+	csv.Records = allRecords
 	return csv
 }
 
 func (p *simdParser) parseAllRecords() [][]string {
-	_ = p.classifyBytes()
-	return nil
+	commas, newlines := p.classifyBytes()
+	records := p.collectRecords(commas, newlines)
+	return records
 }
 
-func (p *simdParser) classifyBytes() []byte {
-	classifiedBytes := make([]byte, len(p.src))
+func (p *simdParser) classifyBytes() (commas, newlines []uint64) {
+	// Go does not like simd being used in methods, but this works.
+	return classifyBytes(p.src)
+}
 
-	loLut := archsimd.LoadUint8x16(LoLookup[:16])
-	hiLut := archsimd.LoadUint8x16(HiLookup[:16])
-	mask := archsimd.BroadcastUint8x16(0xF)
+func classifyBytes(src []byte) (commas, newlines []uint64) {
+	bitsetWords := len(src) / 64
+	commas = make([]uint64, bitsetWords)
+	newlines = make([]uint64, bitsetWords)
 
 	i := 0
-	for ; i+16 < len(p.src); i += 16 {
-		input := archsimd.LoadUint8x16(p.src[i : i+16])
-		loNibbles := input.And(mask)
-		shifted := input.ReshapeToUint16s().ShiftAllRight(4).And(archsimd.BroadcastUint16x8(0xF)).ReshapeToUint8s()
-		hiNibbles := shifted.And(mask)
+	carry := false
+	// SIMD bulk.
+	if lanes := VectorByteWidth(); lanes > 0 {
+		vComma := simd.BroadcastUint8s(',')
+		vDQuote := simd.BroadcastUint8s('"')
+		vCR := simd.BroadcastUint8s('\r')
+		vLF := simd.BroadcastUint8s('\n')
 
-		loResult := loLut.Permute(loNibbles)
-		hiResult := hiLut.Permute(hiNibbles)
+		// src is padded to be divisible by 64, so take 64 length chunks.
+		for ; i+64 <= len(src); i += 64 {
+			var accComma, accDQuote, accNewline simd.Uint64s
+			for off := 0; off < 64; off += lanes {
+				input := simd.LoadUint8s(src[i+off : i+off+lanes])
+				shift := uint64(off)
+				accComma = accComma.Or(PackMask8s(input.Equal(vComma), shift))
+				accDQuote = accDQuote.Or(PackMask8s(input.Equal(vDQuote), shift))
+				accNewline = accNewline.Or(PackMask8s(input.Equal(vLF).Or(input.Equal(vCR)), shift))
+			}
 
-		loResult.And(hiResult).Store(classifiedBytes[i : i+16])
+			comma := UnpackBitset64(accComma)
+			dquote := UnpackBitset64(accDQuote)
+			newline := UnpackBitset64(accNewline)
+
+			inside := PrefixXor(dquote)
+			outside := ^inside
+			if carry {
+				outside = inside
+			}
+			carry = carry != ((inside >> 63) != 0)
+
+			word := i / 64
+			commas[word] = comma & outside
+			newlines[word] = newline & outside
+		}
 	}
-	for ; i < len(p.src); i++ {
-		loResult := LoLookup[p.src[i]&0xF]
-		hiResult := HiLookup[(p.src[i]>>4)&0xF]
-		classifiedBytes[i] = hiResult & loResult
+	// Scalar tail.
+	for ; i < len(src); i++ {
+		switch src[i] {
+		case '"':
+			carry = !carry
+		case ',':
+			if !carry {
+				commas[i/64] |= 1 << (uint(i) & 63)
+			}
+		case '\r', '\n':
+			if !carry {
+				newlines[i/64] |= 1 << (uint(i) & 63)
+			}
+		}
 	}
-	return classifiedBytes
+	return commas, newlines
+}
+
+func (p *simdParser) collectRecords(commas, newlines []uint64) [][]string {
+	pos := 0
+	records := make([][]string, 0)
+	// cols will be set after the first row is parsed for schemaless csv record parsing.
+	cols := 0
+	for pos < p.originalLen {
+		row := make([]string, 0, cols)
+		// Since we pad the end, we need to make sure we dont copy that into the field.
+		nlPos := min(nextBit(newlines, pos), p.originalLen)
+		commaPos := nextBit(commas, pos)
+		// Handle all but last entry for this row.
+		for commaPos < nlPos {
+			row = appendField(row, p.src, pos, commaPos)
+			pos = commaPos + 1
+			commaPos = nextBit(commas, pos)
+		}
+		row = appendField(row, p.src, pos, nlPos)
+		records = append(records, row)
+		// Last row was collected.
+		if nlPos >= p.originalLen {
+			break
+		}
+		// Skip past CRLF to start next row.
+		pos = nlPos + 1
+		if p.src[nlPos] == '\r' && nlPos+1 < len(p.src) && p.src[nlPos+1] == '\n' {
+			pos += 1
+		}
+		cols = len(row)
+	}
+	return records
+}
+
+func nextBit(bitsets []uint64, pos int) int {
+	// First, check same bitset.
+	if set := bitsets[pos/64] >> (pos & 63); set != 0 {
+		return bits.TrailingZeros64(set) + pos + 1
+	}
+	for i := (pos / 64) + 1; i < len(bitsets); i++ {
+		bitset := bitsets[i]
+		if bitset == 0 {
+			continue
+		}
+		// Find set bits.
+		return bits.TrailingZeros64(bitset) + i*64
+	}
+	// None found, return last idx.
+	return len(bitsets) * 64
+}
+
+func appendField(row []string, src []byte, start, end int) []string {
+	// Csv string with potentially escaped quotes that we need to remove.
+	if end-start >= 2 && src[start] == '"' && src[end-1] == '"' {
+		raw := src[start+1 : end-1]
+		var field strings.Builder
+		field.Grow(len(raw))
+		for i := 0; i < len(raw); i++ {
+			if raw[i] == '"' && raw[i+1] == '"' {
+				field.WriteByte('"')
+				i += 1
+			} else {
+				field.WriteByte(raw[i])
+			}
+		}
+		row = append(row, field.String())
+	} else {
+		row = append(row, string(src[start:end]))
+	}
+	return row
 }
