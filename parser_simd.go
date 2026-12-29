@@ -4,7 +4,7 @@
 package main
 
 import (
-	"math"
+	"bytes"
 	"math/bits"
 	"simd"
 	"unsafe"
@@ -17,6 +17,9 @@ type simdParser struct {
 
 func SIMDParseCSV(src []byte) CSV {
 	originalLen := len(src)
+	if originalLen == 0 {
+		return CSV{}
+	}
 	// Add padding to multiple of 64.
 	clone := make([]byte, ((len(src)+63)/64)*64)
 	copy(clone[:originalLen], src)
@@ -48,7 +51,7 @@ func classifyBytes(src []byte) (commas, newlines []uint64) {
 	if lanes := VectorByteWidth(); lanes > 0 {
 		vComma := simd.BroadcastUint8s(',')
 		vDQuote := simd.BroadcastUint8s('"')
-		vCR := simd.BroadcastUint8s('\r')
+		// Only need \n since CSV supports '\n' or '\r\n'
 		vLF := simd.BroadcastUint8s('\n')
 
 		// src is padded to be divisible by 64, so take 64 length chunks.
@@ -59,7 +62,7 @@ func classifyBytes(src []byte) (commas, newlines []uint64) {
 				shift := uint64(off)
 				accComma = accComma.Or(PackMask8s(input.Equal(vComma), shift))
 				accDQuote = accDQuote.Or(PackMask8s(input.Equal(vDQuote), shift))
-				accNewline = accNewline.Or(PackMask8s(input.Equal(vLF).Or(input.Equal(vCR)), shift))
+				accNewline = accNewline.Or(PackMask8s(input.Equal(vLF), shift))
 			}
 
 			comma := UnpackBitset64(accComma)
@@ -87,7 +90,7 @@ func classifyBytes(src []byte) (commas, newlines []uint64) {
 			if !carry {
 				commas[i/64] |= 1 << (uint(i) & 63)
 			}
-		case '\r', '\n':
+		case '\n':
 			if !carry {
 				newlines[i/64] |= 1 << (uint(i) & 63)
 			}
@@ -97,10 +100,20 @@ func classifyBytes(src []byte) (commas, newlines []uint64) {
 }
 
 func (p *simdParser) buildCSV(commas, newlines []uint64) CSV {
+	var commasCnt, newlinesCnt int
+	for i := range commas {
+		commasCnt += bits.OnesCount64(commas[i])
+		newlinesCnt += bits.OnesCount64(newlines[i])
+	}
+	// Since final newline is optional, we add 1 if the newline was excluded.
+	if p.src[p.originalLen-1] != '\n' {
+		newlinesCnt += 1
+	}
+	fieldsLen := commasCnt + newlinesCnt
+	fields := make([]Span, 0, fieldsLen)
+	// cols is the total number of fields / newlines.
+	cols := fieldsLen / newlinesCnt
 	pos := 0
-	fields := make([]Span, 0, 64)
-	// cols will be set after the first row is parsed for schemaless csv record parsing.
-	cols := math.MaxInt
 	for pos < p.originalLen {
 		// Since we pad the end, we need to make sure we dont copy that into the field.
 		nlPos := min(nextBit(newlines, pos), p.originalLen)
@@ -111,17 +124,18 @@ func (p *simdParser) buildCSV(commas, newlines []uint64) CSV {
 			pos = commaPos + 1
 			commaPos = nextBit(commas, pos)
 		}
-		fields = appendField(fields, p.src, pos, nlPos)
+		// Handle '\r\n' and '\n'
+		if p.src[nlPos-1] == '\r' {
+			fields = appendField(fields, p.src, pos, nlPos-1)
+		} else {
+			fields = appendField(fields, p.src, pos, nlPos)
+		}
 		// Last row was collected.
 		if nlPos >= p.originalLen {
 			break
 		}
-		// Skip past CRLF to start next row.
+		// Skip past '\n' to start next row.
 		pos = nlPos + 1
-		if p.src[nlPos] == '\r' && nlPos+1 < len(p.src) && p.src[nlPos+1] == '\n' {
-			pos += 1
-		}
-		cols = min(cols, len(fields))
 	}
 
 	source := p.src
@@ -155,6 +169,10 @@ func appendField(row []Span, src []byte, start, end int) []Span {
 	// Csv string with potentially escaped quotes that we need to remove.
 	if end-start >= 2 && src[start] == '"' && src[end-1] == '"' {
 		raw := src[start+1 : end-1]
+		// No escaped quotes.
+		if bytes.IndexByte(raw, '"') < 0 {
+			return append(row, Span{Start: uint32(start + 1), End: uint32(end - 1)})
+		}
 		n := len(raw)
 		cursor := start + 1
 		for i := 0; i < n; i++ {

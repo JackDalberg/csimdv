@@ -42,9 +42,9 @@ func TestSIMDCorrectness(t *testing.T) {
 	}
 }
 
-var CSVSink iter.Seq[string]
+var CSVSink main.CSV
 
-func benchmarkCSVParsing(b *testing.B, src []byte, parseFunc func([]byte) iter.Seq[string]) {
+func benchmarkCSVParsing(b *testing.B, src []byte, parseFunc func([]byte) main.CSV) {
 	for b.Loop() {
 		CSVSink = parseFunc(src)
 	}
@@ -68,16 +68,10 @@ func BenchmarkCSVParsing(b *testing.B) {
 	}
 	parseFns := []struct {
 		name    string
-		parseFn func([]byte) iter.Seq[string]
+		parseFn func([]byte) main.CSV
 	}{
-		{name: "scalar", parseFn: func(src []byte) iter.Seq[string] {
-			csv := main.ParseCSV(src)
-			return csv.Fields()
-		}},
-		{name: "simd", parseFn: func(src []byte) iter.Seq[string] {
-			csv := main.SIMDParseCSV(src)
-			return csv.Fields()
-		}},
+		{name: "simd", parseFn: main.SIMDParseCSV},
+		{name: "scalar", parseFn: main.ParseCSV},
 	}
 	for _, src := range srcs {
 		for _, parseFn := range parseFns {
