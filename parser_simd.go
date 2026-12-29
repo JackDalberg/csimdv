@@ -170,9 +170,10 @@ func appendField(row []string, src []byte, start, end int) []string {
 	if end-start >= 2 && src[start] == '"' && src[end-1] == '"' {
 		raw := src[start+1 : end-1]
 		var field strings.Builder
-		field.Grow(len(raw))
-		for i := 0; i < len(raw); i++ {
-			if raw[i] == '"' && raw[i+1] == '"' {
+		n := len(raw)
+		field.Grow(n)
+		for i := 0; i < n; i++ {
+			if raw[i] == '"' && i+1 < n && raw[i+1] == '"' {
 				field.WriteByte('"')
 				i += 1
 			} else {
