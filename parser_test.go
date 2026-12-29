@@ -3,39 +3,48 @@
 package main_test
 
 import (
+	"iter"
 	"os"
 	"testing"
 
 	main "github.com/JackDalberg/csimdv"
 )
 
-func TestSIMDCorrectness(t *testing.T) {
-	bytes, err := os.ReadFile("taxi.csv")
-	if err != nil {
-		t.Error(err)
-	}
-	csv := main.ParseRawCSV(bytes)
-	csvSIMD := main.SIMDParseRawCSV(bytes)
-	if len(csv.Records) != len(csvSIMD.Records) {
-		t.Fatalf("different amount of csv records for scalar=%d, simd=%d", len(csv.Records), len(csvSIMD.Records))
-	}
-	for i := range len(csv.Records) {
-		r, rSIMD := csv.Records[i], csvSIMD.Records[i]
-		if len(r) != len(rSIMD) {
-			t.Errorf("csv record %d has different length for scalar=%d, simd=%d", i, len(r), len(rSIMD))
-			continue
-		}
-		for j := range len(r) {
-			if r[j] != rSIMD[j] {
-				t.Errorf("csv record %d has field %d mismatch for scalar=%q, simd=%q", i, j, r[j], rSIMD[j])
+func Zip[A, B any](a iter.Seq[A], b iter.Seq[B]) iter.Seq2[A, B] {
+	return func(yield func(A, B) bool) {
+		nextA, stopA := iter.Pull(a)
+		defer stopA()
+
+		nextB, stopB := iter.Pull(b)
+		defer stopB()
+
+		for {
+			va, okA := nextA()
+			vb, okB := nextB()
+			if !okA || !okB || !yield(va, vb) {
+				return
 			}
 		}
 	}
 }
 
-var CSVSink *main.CSV
+func TestSIMDCorrectness(t *testing.T) {
+	bytes, err := os.ReadFile("taxi.csv")
+	if err != nil {
+		t.Error(err)
+	}
+	csv := main.ParseCSV(bytes)
+	csvSIMD := main.SIMDParseRawCSV(bytes)
+	for scalar, simd := range Zip(csv.Fields(), csvSIMD.Fields()) {
+		if scalar != simd {
+			t.Errorf("field mismatch between scalar=%q and simd=%q", scalar, simd)
+		}
+	}
+}
 
-func benchmarkCSVParsing(b *testing.B, src []byte, parseFunc func([]byte) *main.CSV) {
+var CSVSink iter.Seq[string]
+
+func benchmarkCSVParsing(b *testing.B, src []byte, parseFunc func([]byte) iter.Seq[string]) {
 	for b.Loop() {
 		CSVSink = parseFunc(src)
 	}
@@ -59,10 +68,16 @@ func BenchmarkCSVParsing(b *testing.B) {
 	}
 	parseFns := []struct {
 		name    string
-		parseFn func([]byte) *main.CSV
+		parseFn func([]byte) iter.Seq[string]
 	}{
-		{name: "scalar", parseFn: main.ParseRawCSV},
-		{name: "simd", parseFn: main.SIMDParseRawCSV},
+		{name: "scalar", parseFn: func(src []byte) iter.Seq[string] {
+			csv := main.ParseCSV(src)
+			return csv.Fields()
+		}},
+		{name: "simd", parseFn: func(src []byte) iter.Seq[string] {
+			csv := main.SIMDParseRawCSV(src)
+			return csv.Fields()
+		}},
 	}
 	for _, src := range srcs {
 		for _, parseFn := range parseFns {

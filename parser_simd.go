@@ -4,25 +4,41 @@
 package main
 
 import (
+	"iter"
 	"math/bits"
 	"simd"
 	"strings"
 )
+
+type simdCSV struct {
+	Records [][]string
+}
+
+func (s *simdCSV) Fields() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, row := range s.Records {
+			for _, field := range row {
+				if !yield(field) {
+					return
+				}
+			}
+		}
+	}
+}
 
 type simdParser struct {
 	src         []byte
 	originalLen int
 }
 
-func SIMDParseRawCSV(src []byte) *CSV {
-	csv := &CSV{}
-	// Pad to multiple of 64.
+func SIMDParseRawCSV(src []byte) *simdCSV {
+	csv := &simdCSV{}
 	originalLen := len(src)
-	if rem := len(src) % 64; rem > 0 {
-		src = append(src, make([]byte, 64-rem)...)
-	}
+	// Add padding to multiple of 64.
+	clone := make([]byte, ((len(src)+63)/64)*64)
+	copy(clone[:originalLen], src)
 	p := simdParser{
-		src:         src,
+		src:         clone,
 		originalLen: originalLen,
 	}
 	allRecords := p.parseAllRecords()
@@ -135,7 +151,7 @@ func (p *simdParser) collectRecords(commas, newlines []uint64) [][]string {
 func nextBit(bitsets []uint64, pos int) int {
 	// First, check same bitset.
 	if set := bitsets[pos/64] >> (pos & 63); set != 0 {
-		return bits.TrailingZeros64(set) + pos + 1
+		return bits.TrailingZeros64(set) + pos
 	}
 	for i := (pos / 64) + 1; i < len(bitsets); i++ {
 		bitset := bitsets[i]
