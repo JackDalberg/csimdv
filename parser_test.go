@@ -34,7 +34,7 @@ func TestSIMDCorrectness(t *testing.T) {
 		t.Error(err)
 	}
 	csv := main.ParseCSV(bytes)
-	csvSIMD := main.SIMDParseRawCSV(bytes)
+	csvSIMD := main.SIMDParseCSV(bytes)
 	for scalar, simd := range Zip(csv.Fields(), csvSIMD.Fields()) {
 		if scalar != simd {
 			t.Errorf("field mismatch between scalar=%q and simd=%q", scalar, simd)
@@ -75,7 +75,7 @@ func BenchmarkCSVParsing(b *testing.B) {
 			return csv.Fields()
 		}},
 		{name: "simd", parseFn: func(src []byte) iter.Seq[string] {
-			csv := main.SIMDParseRawCSV(src)
+			csv := main.SIMDParseCSV(src)
 			return csv.Fields()
 		}},
 	}

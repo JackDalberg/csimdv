@@ -4,35 +4,18 @@
 package main
 
 import (
-	"iter"
+	"math"
 	"math/bits"
 	"simd"
-	"strings"
+	"unsafe"
 )
-
-type simdCSV struct {
-	Records [][]string
-}
-
-func (s *simdCSV) Fields() iter.Seq[string] {
-	return func(yield func(string) bool) {
-		for _, row := range s.Records {
-			for _, field := range row {
-				if !yield(field) {
-					return
-				}
-			}
-		}
-	}
-}
 
 type simdParser struct {
 	src         []byte
 	originalLen int
 }
 
-func SIMDParseRawCSV(src []byte) *simdCSV {
-	csv := &simdCSV{}
+func SIMDParseCSV(src []byte) CSV {
 	originalLen := len(src)
 	// Add padding to multiple of 64.
 	clone := make([]byte, ((len(src)+63)/64)*64)
@@ -41,15 +24,12 @@ func SIMDParseRawCSV(src []byte) *simdCSV {
 		src:         clone,
 		originalLen: originalLen,
 	}
-	allRecords := p.parseAllRecords()
-	csv.Records = allRecords
-	return csv
+	return p.parseCSV()
 }
 
-func (p *simdParser) parseAllRecords() [][]string {
+func (p *simdParser) parseCSV() CSV {
 	commas, newlines := p.classifyBytes()
-	records := p.collectRecords(commas, newlines)
-	return records
+	return p.buildCSV(commas, newlines)
 }
 
 func (p *simdParser) classifyBytes() (commas, newlines []uint64) {
@@ -116,24 +96,22 @@ func classifyBytes(src []byte) (commas, newlines []uint64) {
 	return commas, newlines
 }
 
-func (p *simdParser) collectRecords(commas, newlines []uint64) [][]string {
+func (p *simdParser) buildCSV(commas, newlines []uint64) CSV {
 	pos := 0
-	records := make([][]string, 0)
+	fields := make([]Span, 0, 64)
 	// cols will be set after the first row is parsed for schemaless csv record parsing.
-	cols := 0
+	cols := math.MaxInt
 	for pos < p.originalLen {
-		row := make([]string, 0, cols)
 		// Since we pad the end, we need to make sure we dont copy that into the field.
 		nlPos := min(nextBit(newlines, pos), p.originalLen)
 		commaPos := nextBit(commas, pos)
 		// Handle all but last entry for this row.
 		for commaPos < nlPos {
-			row = appendField(row, p.src, pos, commaPos)
+			fields = appendField(fields, p.src, pos, commaPos)
 			pos = commaPos + 1
 			commaPos = nextBit(commas, pos)
 		}
-		row = appendField(row, p.src, pos, nlPos)
-		records = append(records, row)
+		fields = appendField(fields, p.src, pos, nlPos)
 		// Last row was collected.
 		if nlPos >= p.originalLen {
 			break
@@ -143,9 +121,17 @@ func (p *simdParser) collectRecords(commas, newlines []uint64) [][]string {
 		if p.src[nlPos] == '\r' && nlPos+1 < len(p.src) && p.src[nlPos+1] == '\n' {
 			pos += 1
 		}
-		cols = len(row)
+		cols = min(cols, len(fields))
 	}
-	return records
+
+	source := p.src
+	p.src = nil
+	csv := CSV{
+		data:   unsafe.String(unsafe.SliceData(source), p.originalLen),
+		fields: fields,
+		cols:   cols,
+	}
+	return csv
 }
 
 func nextBit(bitsets []uint64, pos int) int {
@@ -165,24 +151,24 @@ func nextBit(bitsets []uint64, pos int) int {
 	return len(bitsets) * 64
 }
 
-func appendField(row []string, src []byte, start, end int) []string {
+func appendField(row []Span, src []byte, start, end int) []Span {
 	// Csv string with potentially escaped quotes that we need to remove.
 	if end-start >= 2 && src[start] == '"' && src[end-1] == '"' {
 		raw := src[start+1 : end-1]
-		var field strings.Builder
 		n := len(raw)
-		field.Grow(n)
+		cursor := start + 1
 		for i := 0; i < n; i++ {
 			if raw[i] == '"' && i+1 < n && raw[i+1] == '"' {
-				field.WriteByte('"')
+				src[cursor] = '"'
 				i += 1
 			} else {
-				field.WriteByte(raw[i])
+				src[cursor] = raw[i]
 			}
+			cursor += 1
 		}
-		row = append(row, field.String())
+		row = append(row, Span{Start: uint32(start + 1), End: uint32(cursor)})
 	} else {
-		row = append(row, string(src[start:end]))
+		row = append(row, Span{Start: uint32(start), End: uint32(end)})
 	}
 	return row
 }

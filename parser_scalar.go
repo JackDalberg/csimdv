@@ -17,7 +17,7 @@ type parser struct {
 //	return nil
 //}
 
-func ParseCSV(src []byte) *CSV {
+func ParseCSV(src []byte) CSV {
 	p := parser{src: slices.Clone(src)}
 	csv := p.parseCSV()
 	if p.cursor < len(p.src) {
@@ -26,7 +26,7 @@ func ParseCSV(src []byte) *CSV {
 	return csv
 }
 
-func (p *parser) parseCSV() *CSV {
+func (p *parser) parseCSV() CSV {
 	fields := p.parseFields()
 	// Rectangular CSVs only.
 	cols := len(fields)
@@ -39,7 +39,7 @@ func (p *parser) parseCSV() *CSV {
 	// Transfer ownership of the byte slice then convert to unsafe.String.
 	byteData := p.src
 	p.src = nil
-	csv := &CSV{
+	csv := CSV{
 		data:   unsafe.String(unsafe.SliceData(byteData), len(byteData)),
 		fields: fields,
 		cols:   cols,
