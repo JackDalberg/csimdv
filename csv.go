@@ -34,15 +34,15 @@ func (c *CSV) Fields() iter.Seq[string] {
 
 // ReadAll matches the encoding/csv.Reader so that my parsers may be compared.
 func (c *CSV) ReadAll() ([][]string, error) {
-	records := make([][]string, 0, len(c.fields)/c.cols)
-	idx := 0
-	row := make([]string, 0, c.cols)
+	flat := make([]string, 0, len(c.fields))
 	for field := range c.Fields() {
-		row = append(row, field)
-		if (idx+1)%c.cols == 0 {
-			records = append(records, row)
-			row = make([]string, 0, c.cols)
-		}
+		flat = append(flat, field)
+	}
+	numRows := len(c.fields) / c.cols
+	records := make([][]string, numRows)
+	for r := range numRows {
+		start := r * c.cols
+		records[r] = flat[start : start+c.cols : start+c.cols]
 	}
 	return records, nil
 }
