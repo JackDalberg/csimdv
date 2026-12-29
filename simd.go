@@ -23,15 +23,15 @@ func VectorByteWidth() int { return vecByteWidth }
 func HasHWClMul() bool     { return hasHWClMul }
 
 // PrefixXor takes the prefix XOR of x.
-func PrefixXor(x uint64) uint64 {
+func PrefixXor(x uint64, allOnes simd.Uint64s) uint64 {
 	if hasHWClMul {
-		return prefixXorClMul(x)
+		return prefixXorClMul(x, allOnes)
 	}
 	return prefixXorScalar(x)
 }
 
-func prefixXorClMul(x uint64) uint64 {
-	res := simd.BroadcastUint64s(x).CarrylessMultiplyEven(simd.BroadcastUint64s(^uint64(0)))
+func prefixXorClMul(x uint64, allOnes simd.Uint64s) uint64 {
+	res := simd.BroadcastUint64s(x).CarrylessMultiplyEven(allOnes)
 	out := [1]uint64{}
 	res.StorePart(out[:])
 	return out[0]

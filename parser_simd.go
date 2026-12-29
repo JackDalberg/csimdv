@@ -53,6 +53,8 @@ func classifyBytes(src []byte) (commas, newlines []uint64) {
 		vDQuote := simd.BroadcastUint8s('"')
 		// Only need \n since CSV supports '\n' or '\r\n'
 		vLF := simd.BroadcastUint8s('\n')
+		// Need to send this to PrefixXor so midway doesn't do dispatch and instead rerwites it.
+		allOnes := simd.BroadcastUint64s(^uint64(0))
 
 		// src is padded to be divisible by 64, so take 64 length chunks.
 		for ; i+64 <= len(src); i += 64 {
@@ -69,7 +71,7 @@ func classifyBytes(src []byte) (commas, newlines []uint64) {
 			dquote := UnpackBitset64(accDQuote)
 			newline := UnpackBitset64(accNewline)
 
-			inside := PrefixXor(dquote)
+			inside := PrefixXor(dquote, allOnes)
 			outside := ^inside
 			if carry {
 				outside = inside
