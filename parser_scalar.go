@@ -27,11 +27,11 @@ func ParseCSV(src []byte) CSV {
 }
 
 func (p *parser) parseCSV() CSV {
-	fields := p.parseFields()
+	fields := p.parseFields(make([]Span, 0, 64))
 	// Rectangular CSVs only.
 	cols := len(fields)
 	for p.tryParseNewline() && p.cursor < len(p.src) {
-		fields = append(fields, p.parseFields()...)
+		fields = p.parseFields(fields)
 	}
 	// Optional ending CRLF
 	_ = p.tryParseNewline()
@@ -47,8 +47,8 @@ func (p *parser) parseCSV() CSV {
 	return csv
 }
 
-func (p *parser) parseFields() []Span {
-	fields := []Span{p.parseField()}
+func (p *parser) parseFields(fields []Span) []Span {
+	fields = append(fields, p.parseField())
 	for p.tryParseExact(',') {
 		fields = append(fields, p.parseField())
 	}
@@ -65,7 +65,7 @@ func (p *parser) parseField() Span {
 
 func (p *parser) parseUnescaped() Span {
 	start := p.cursor
-	for p.tryParseTextdata() {
+	for p.tryParseText() {
 	}
 	end := p.cursor
 	return Span{Start: uint32(start), End: uint32(end)}
@@ -83,7 +83,7 @@ func (p *parser) tryParseEscaped() (Span, bool) {
 	for p.cursor < len(p.src) && inEscaped {
 		cur := p.src[p.cursor]
 		switch {
-		case p.tryParseTextdata():
+		case p.tryParseText():
 			p.src[spanCursor] = cur
 
 		case p.tryParseExact(','):
@@ -106,6 +106,21 @@ func (p *parser) tryParseEscaped() (Span, bool) {
 		spanCursor += 1
 	}
 	return Span{Start: start, End: uint32(spanCursor - 1)}, true
+}
+
+// tryParseText is more forgiving than tryParseTextdata and only rejects certain bytes.
+func (p *parser) tryParseText() bool {
+	if p.cursor >= len(p.src) {
+		return false
+	}
+	r := p.src[p.cursor]
+	switch r {
+	case '"', ',', '\n', '\r':
+		return false
+	default:
+		p.cursor += 1
+		return true
+	}
 }
 
 // Defined in RFC 4180 Section 2 as TEXTDATA.
