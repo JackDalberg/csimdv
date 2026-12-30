@@ -75,7 +75,7 @@ func classifyBytes(src []byte) (commas, newlines, escapedQuotes []uint64) {
 			newline := UnpackBitset64(accNewline)
 
 			word := i / 64
-			if (dquote&(dquote<<1) | boundaryQuote) != 0 {
+			if (dquote & (dquote<<1 | boundaryQuote)) != 0 {
 				escapedQuotes[word/64] |= 1 << (uint(word) & 63)
 			}
 			boundaryQuote = dquote >> 63

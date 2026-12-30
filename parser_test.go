@@ -12,7 +12,7 @@ import (
 	main "github.com/JackDalberg/csimdv"
 )
 
-func Zip[A, B any](a iter.Seq[A], b iter.Seq[B]) iter.Seq2[A, B] {
+func Zip[A, B any](t *testing.T, a iter.Seq[A], b iter.Seq[B]) iter.Seq2[A, B] {
 	return func(yield func(A, B) bool) {
 		nextA, stopA := iter.Pull(a)
 		defer stopA()
@@ -23,6 +23,9 @@ func Zip[A, B any](a iter.Seq[A], b iter.Seq[B]) iter.Seq2[A, B] {
 		for {
 			va, okA := nextA()
 			vb, okB := nextB()
+			if okA != okB {
+				t.Fatalf("iterators have uneven length")
+			}
 			if !okA || !okB || !yield(va, vb) {
 				return
 			}
@@ -35,12 +38,27 @@ func TestSIMDCorrectness(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
-	csv := main.ParseCSV(bytes)
-	csvSIMD := main.SIMDParseCSV(bytes)
-	for scalar, simd := range Zip(csv.Fields(), csvSIMD.Fields()) {
-		if scalar != simd {
-			t.Errorf("field mismatch between scalar=%q and simd=%q", scalar, simd)
-		}
+	reference := main.ParseCSV
+	table := []struct {
+		name      string
+		parseFunc func([]byte) main.CSV
+	}{
+		{name: "simd", parseFunc: main.SIMDParseCSV},
+		{name: "simd-fused", parseFunc: func(src []byte) main.CSV {
+			csv, _ := main.SIMDFusedParseCSV(src)
+			return csv
+		}},
+	}
+	for _, tt := range table {
+		t.Run(tt.name, func(t *testing.T) {
+			ref := reference(bytes)
+			other := tt.parseFunc(bytes)
+			for expected, got := range Zip(t, ref.Fields(), other.Fields()) {
+				if expected != got {
+					t.Errorf("field mismatch: expected=%q, got=%q", expected, got)
+				}
+			}
+		})
 	}
 }
 
@@ -73,6 +91,10 @@ func BenchmarkCSVParsing(b *testing.B) {
 		parseFn func([]byte) main.CSV
 	}{
 		{name: "simd", parseFn: main.SIMDParseCSV},
+		{name: "simd-fused", parseFn: func(src []byte) main.CSV {
+			csv, _ := main.SIMDFusedParseCSV(src)
+			return csv
+		}},
 		{name: "scalar", parseFn: main.ParseCSV},
 	}
 	for _, src := range srcs {
@@ -114,6 +136,10 @@ func BenchmarkStdlibCSVParsing(b *testing.B) {
 	}{
 		{name: "simd", parseFn: func(src []byte) ([][]string, error) {
 			csv := main.SIMDParseCSV(src)
+			return csv.ReadAll()
+		}},
+		{name: "simd-fused", parseFn: func(src []byte) ([][]string, error) {
+			csv, _ := main.SIMDFusedParseCSV(src)
 			return csv.ReadAll()
 		}},
 		{name: "scalar", parseFn: func(src []byte) ([][]string, error) {
