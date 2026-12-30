@@ -53,9 +53,9 @@ func MaskToBits(m simd.Mask8s, bitPos simd.Uint8s) (bits uint64) {
 	w = w.Or(w.ShiftAllRight(32))
 	w = w.Or(w.ShiftAllRight(16))
 	w = w.Or(w.ShiftAllRight(8))
-	tmp := [8]uint64{}
-	n := w.StorePart(tmp[:])
-	for i := range n {
+	tmp := make([]uint64, w.Len())
+	w.Store(tmp)
+	for i := range w.Len() {
 		bits |= (tmp[i] & 0xFF) << (i * 8)
 	}
 	return bits
@@ -76,9 +76,9 @@ func PackMask8s(m simd.Mask8s, off uint64) simd.Uint64s {
 
 // UnpackBitset64 takes accumulated bitsets acc and unpacks into a single uint64 bitset.
 func UnpackBitset64(acc simd.Uint64s) (bits uint64) {
-	tmp := [8]uint64{}
-	n := acc.StorePart(tmp[:])
-	for i := range n {
+	tmp := make([]uint64, acc.Len())
+	acc.Store(tmp)
+	for i := range acc.Len() {
 		bits |= tmp[i] << (i * 8)
 	}
 	return bits

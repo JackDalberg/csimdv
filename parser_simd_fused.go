@@ -95,8 +95,10 @@ func buildFusedCSV(src []byte) (CSV, error) {
 			fields = appendField2(fields, src, fieldStart, end, hasEscaped)
 			if firstRow && newline&(1<<idx) != 0 {
 				cols = len(fields)
-				estimated := cols * originalLen / idx
-				fields = slices.Grow(fields, estimated-len(fields))
+				estimated := cols * originalLen / (i + idx)
+				// Guard against extrememly small first row allocating too much.
+				estimated = min(estimated, originalLen/8)
+				fields = slices.Grow(fields, estimated-cols)
 				firstRow = false
 			}
 			fieldStart = i + idx + 1
@@ -146,15 +148,17 @@ func BitIndices(bitset uint64) iter.Seq[int] {
 
 func appendField2(fields []Span, src []byte, start, end int, hasEscaped bool) []Span {
 	// Branch on quoted field.
+	var field Span
 	if end-start >= 2 && src[start] == '"' && src[end-1] == '"' {
 		if hasEscaped {
-			return append(fields, unescapeField(src, start+1, end-1))
+			field = unescapeField(src, start+1, end-1)
 		} else {
-			return append(fields, Span{Start: uint32(start + 1), End: uint32(end - 1)})
+			field = Span{Start: uint32(start + 1), End: uint32(end - 1)}
 		}
 	} else {
-		return append(fields, Span{Start: uint32(start), End: uint32(end)})
+		field = Span{Start: uint32(start), End: uint32(end)}
 	}
+	return append(fields, field)
 }
 
 // unescapeField takes a quoted string with escaped quotes that we need to remove.
