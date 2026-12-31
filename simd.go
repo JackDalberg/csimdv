@@ -4,27 +4,23 @@ package main
 
 import "simd"
 
-var (
-	vecByteWidth int
-	hasHWClMul   bool
-)
+var vectorByteWidth int
 
 func init() {
 	if !simd.Emulated() {
-		// My assumptions rely on the fact that i*w == 64 for some i.
-		if w := simd.VectorBitSize() / 8; w > 0 && w <= 64 && 64%w == 0 {
-			vecByteWidth = w
-		}
-		hasHWClMul = simd.HasHardwareCarrylessMultiply()
+		var zero simd.Uint8s
+		vectorByteWidth = zero.Len()
 	}
 }
 
-func VectorByteWidth() int { return vecByteWidth }
-func HasHWClMul() bool     { return hasHWClMul }
+func VectorByteWidth() int {
+	return vectorByteWidth
+}
 
 // PrefixXor takes the prefix XOR of x.
+// Should test whether or not scalar is always better for single uint64.
 func PrefixXor(x uint64, allOnes simd.Uint64s) uint64 {
-	if hasHWClMul {
+	if simd.HasHardwareCarrylessMultiply() {
 		return prefixXorClMul(x, allOnes)
 	}
 	return prefixXorScalar(x)
@@ -48,6 +44,7 @@ func prefixXorScalar(x uint64) uint64 {
 }
 
 // MaskToBits turns a mask m with bit positions bitPos into a uint64 bitset.
+// MaskToBits == UnpackBitset64(PackMask8s).
 func MaskToBits(m simd.Mask8s, bitPos simd.Uint8s) (bits uint64) {
 	w := bitPos.Masked(m).ReshapeToUint64s()
 	w = w.Or(w.ShiftAllRight(32))
